@@ -84,12 +84,40 @@ if [ ! -d "$VOL" ]; then
   exit 1
 fi
 
-mkdir -p "$VOL/apps"
+# Never delete an app's folder on this volume. The badge's FAT12 filesystem can
+# collapse the directory entry into a zero-byte file, which leaves the app
+# unbootable. Overwrite files in place instead, as tools/deploy.sh does.
+fail() {
+  echo
+  echo "Install failed: $1"
+  echo "The badge has not been ejected. Fix the problem and run this again."
+  echo
+  read -n 1 -s -r -p "Press any key to close."
+  exit 1
+}
+
+mkdir -p "$VOL/apps" || fail "could not write to $VOL"
 for app in apps/*/; do
   name=$(basename "$app")
+  src="apps/$name"
+  dst="$VOL/apps/$name"
   echo "installing $name"
-  rm -rf "$VOL/apps/$name"
-  cp -R "$app" "$VOL/apps/$name"
+
+  # A corrupt entry left by an older installer has to be cleared.
+  if [ -e "$dst" ] && [ ! -d "$dst" ]; then
+    rm -f "$dst"
+  fi
+
+  while IFS= read -r rel; do
+    mkdir -p "$(dirname "$dst/$rel")" || fail "could not create a folder for $rel"
+    cp -X "$src/$rel" "$dst/$rel" || fail "could not copy $rel"
+  done < <(cd "$src" && find . -type f)
+
+  # Files dropped since the last version go one at a time, so a stale module
+  # cannot still be imported.
+  while IFS= read -r rel; do
+    [ -f "$src/$rel" ] || rm -f "$dst/$rel"
+  done < <(cd "$dst" && find . -type f)
 done
 
 sync
@@ -97,9 +125,19 @@ find "$VOL" -name '._*' -delete 2>/dev/null
 find "$VOL" -name '.DS_Store' -delete 2>/dev/null
 sync
 
+for app in apps/*/; do
+  name=$(basename "$app")
+  while IFS= read -r rel; do
+    cmp -s "apps/$name/$rel" "$VOL/apps/$name/$rel" || fail "$name/$rel did not copy correctly"
+  done < <(cd "apps/$name" && find . -type f)
+done
+
 echo
-echo "Done. Ejecting; the badge will reboot into its launcher."
-diskutil eject "$VOL" >/dev/null 2>&1
+if diskutil eject "$VOL" >/dev/null 2>&1; then
+  echo "Done. The badge will reboot into its launcher."
+else
+  echo "Installed, but the badge could not be ejected. Eject TUFTY in Finder."
+fi
 echo
 read -n 1 -s -r -p "Press any key to close."
 """
